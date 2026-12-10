@@ -1,6 +1,6 @@
 ---
 title: My agent ran for 12 minutes, did nothing, and reported zero errors. Sentry told on it.
-published: false
+published: true
 tags: devchallenge, sentrychallenge, ai, python
 cover_image: https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/cover.png
 ---
