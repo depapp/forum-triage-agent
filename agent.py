@@ -48,7 +48,14 @@ def build_agent(model_name: str) -> Agent:
         async with httpx.AsyncClient(headers=HEADERS, timeout=30) as c:
             r = await c.get(f"{FORUM}/latest.json", params={"order": "created"})
             r.raise_for_status()
-            return r.text
+            topics = r.json()["topic_list"]["topics"]
+            rows = [
+                {"id": t["id"], "title": t["title"], "replies": t["posts_count"] - 1,
+                 "solved": t.get("has_accepted_answer", False)}
+                for t in topics
+                if not t.get("pinned") and not t.get("closed")
+            ]
+            return json.dumps(rows[:15])
 
     @agent.tool_plain
     async def get_topic(topic_id: int) -> str:
