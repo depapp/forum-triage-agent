@@ -30,6 +30,6 @@ set -a; . ./.env; set +a
 | v4 | accept renamed arguments | qwen calls `save_draft` in the same turn as `search_forum` |
 | v5 | offer each tool only at its step | qwen claims "I drafted a reply" before drafting |
 | v6 | move the plan out of the system prompt | regression, llama stops calling tools |
-| v7 | plan back in the prompt, state-aware retry hint | qwen 4/4 clean runs, llama 3/4 |
+| v7 | plan back in the prompt, state-aware retry hint | qwen 8/9 clean runs, llama 3/4 |
 
 Screenshots of each trace are in `shots/`.
