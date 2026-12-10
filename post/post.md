@@ -2,6 +2,7 @@
 title: My agent ran for 12 minutes, did nothing, and reported zero errors. Sentry told on it.
 published: false
 tags: devchallenge, sentrychallenge, ai, python
+cover_image: https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/cover.png
 ---
 
 *This is a submission for the [Sentry Agent Tracing Challenge](https://dev.to/challenges/sentry-2026-12-02)*
@@ -33,7 +34,7 @@ Seven versions later it works. This post is the story of those seven versions, t
 
 One full run of the final version, then the draft it wrote:
 
-![Terminal recording of the agent calling four tools and saving a draft]({IMG}/demo.gif)
+![Terminal recording of the agent calling four tools and saving a draft](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/demo.gif)
 
 ## Code
 
@@ -65,7 +66,7 @@ Three small choices paid off later:
 
 Each run shows up in Sentry as one `invoke_agent` span, with a `gen_ai.chat` span per model call (model name, tokens in and out) and a `gen_ai.execute_tool` span per tool call (arguments and result size).
 
-![Sentry Agents overview with agent runs and tool calls]({IMG}/11-agents-overview.png)
+![Sentry Agents overview with agent runs and tool calls](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/11-agents-overview.png)
 
 ## What the Traces Showed
 
@@ -91,17 +92,17 @@ Now look at the v1 row again. Zero drafts, zero failures. A perfect record of do
 
 The first trace I opened had three AI spans. The tool span in the middle was the interesting one.
 
-![v1 trace: list_latest_topics returned 59.62 kB]({IMG}/02-v1-tool-span-59kb.png)
+![v1 trace: list_latest_topics returned 59.62 kB](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/02-v1-tool-span-59kb.png)
 
 `list_latest_topics` returned 59.62 kB. Sentry flags it as 267% larger than average. I was handing a 3B model the raw forum JSON: users, avatars, flair, badges, everything.
 
 The next chat span shows what that did. Ollama's default context is 4096 tokens, so the model got about 2K tokens of that blob and the rest was cut off. The Input tab shows what actually arrived: a list of user avatars.
 
-![v1 second chat span: 2.16 minutes, the tool message is forum user metadata]({IMG}/03-v1-second-chat-truncated.png)
+![v1 second chat span: 2.16 minutes, the tool message is forum user metadata](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/03-v1-second-chat-truncated.png)
 
 The model then spent 2.16 minutes writing 866 tokens that carefully describe the JSON fields of a topic that already had 17 posts. Then it stopped, proud of itself. No topic read, no search, no draft.
 
-![v1 transcript: the model summarises JSON metadata]({IMG}/04-v1-transcript.png)
+![v1 transcript: the model summarises JSON metadata](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/04-v1-transcript.png)
 
 **Fix (v2):** return only `topic_id` and `title` for unanswered topics, at most 8 rows. The same tool result went from 59.62 kB to 609 B.
 
@@ -109,7 +110,7 @@ The model then spent 2.16 minutes writing 866 tokens that carefully describe the
 
 v2 used fewer tokens and got much, much slower. The trace showed where the time went.
 
-![v2 trace: a chat span with 849 tokens took 11.84 minutes]({IMG}/06-v2-ten-minute-hang.png)
+![v2 trace: a chat span with 849 tokens took 11.84 minutes](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/06-v2-ten-minute-hang.png)
 
 One chat span. 772 tokens in, 77 out, 11.84 minutes. Sentry marks it 2984% slower than average, which is a polite way to put it. With 849 tokens the prompt could not be the reason. The time was going to Ollama itself: two models taking turns on one CPU-only machine, with no timeout and no output limit from my side.
 
@@ -121,7 +122,7 @@ Average run time went from 5.8 minutes to 23.7 seconds.
 
 With `NoDraftSaved` in place, the dashboard finally turned red. Half of the v3 runs failed, and every one of them was `llama3.2:3b`.
 
-![v3 trace: llama calls search_forum with "keywords" instead of "query"]({IMG}/07-v3-llama-broken-tool-call.png)
+![v3 trace: llama calls search_forum with "keywords" instead of "query"](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/07-v3-llama-broken-tool-call.png)
 
 The Output tab of the chat span has the answer. The model called `search_forum` with `{"keywords": "Katalon licenses team assignment"}`. My tool takes `query`. In other runs it sent `q`, and for `save_draft` it sent `message`, `text` or `draft` instead of `reply`.
 
@@ -131,13 +132,13 @@ And the funny part: my system prompt said "search_forum with 2 to 4 keywords". T
 
 **Fix (v4):** the tools accept the renamed argument and use the text the model clearly meant. Every v4 run saved a draft.
 
-![v4 trace: llama passes "q" and "draft", the tools accept it, run completes in 15.27 s]({IMG}/09-v4-llama-clean-run.png)
+![v4 trace: llama passes "q" and "draft", the tools accept it, run completes in 15.27 s](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/09-v4-llama-clean-run.png)
 
 #### Bug 4: answering before reading (v4)
 
 v4 had no failed runs. The trace list still showed one error on every single `qwen2.5:3b` run.
 
-![v4 trace: qwen calls save_draft in the same turn as search_forum]({IMG}/10-v4-qwen-guard-retry.png)
+![v4 trace: qwen calls save_draft in the same turn as search_forum](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/10-v4-qwen-guard-retry.png)
 
 qwen sent `search_forum` and `save_draft` in the same turn. It wrote the reply before it had seen a single search result. We have all met this person on a forum.
 
@@ -147,7 +148,7 @@ My ordering guard rejected the draft, so nothing bad was saved, but every qwen r
 
 #### Bug 5: "I drafted a reply" (it had not), and a fix that made things worse (v5, v6)
 
-![v5 transcript: qwen says it drafted a reply before calling save_draft]({IMG}/15-v5-qwen-claims-done-early.png)
+![v5 transcript: qwen says it drafted a reply before calling save_draft](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/15-v5-qwen-claims-done-early.png)
 
 With the tool taken away, qwen simply announced it was done. Twice. My prompt ended with "then answer with one sentence naming the topic you drafted a reply for", and the model skipped the work and went straight to the sentence.
 
@@ -157,7 +158,7 @@ My first fix (v6) was to move the plan out of the system prompt and feed the mod
 
 Result for qwen, v4 to v7: every v4 run hit the guard. In v7, 8 of 9 runs are exactly five model calls and four tool calls with no errors, and a clean run costs about 4.5K tokens instead of 5.8K.
 
-![v7 trace: qwen, five model calls, four tool calls, no errors]({IMG}/14-v7-qwen-clean-run.png)
+![v7 trace: qwen, five model calls, four tool calls, no errors](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/14-v7-qwen-clean-run.png)
 
 ### What is still wrong
 
@@ -172,17 +173,17 @@ I would rather show this than hide it.
 
 All of the screenshots above are from my Sentry project. Here is the trace list across versions. The v1 and v2 runs are at the bottom: minutes long, one or two tool calls, no errors reported. Above them are the v3 runs, where failures finally show up in red.
 
-![Sentry trace list showing duration, errors, LLM calls, tool calls and tokens per run]({IMG}/08-v4-traces-table.png)
+![Sentry trace list showing duration, errors, LLM calls, tool calls and tokens per run](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/08-v4-traces-table.png)
 
 ## Bonus
 
 **Conversations.** Every run sets a conversation ID, so each triage run is one row in the Conversations view with its tools, message count and errors.
 
-![Sentry Conversations list]({IMG}/13-conversations.png)
+![Sentry Conversations list](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/13-conversations.png)
 
 The transcript view was the fastest way to understand a bad run. This is the worst successful v7 run: llama writes "get_topic 195388" as plain text, gets the state-aware hint, and then makes the real call. Three times in a row.
 
-![Conversation transcript: llama describes tool calls in text and is corrected each time]({IMG}/16-conversation-detail.png)
+![Conversation transcript: llama describes tool calls in text and is corrected each time](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/16-conversation-detail.png)
 
 **Broken tool calls.** `keywords`, `q`, `message`, `text` and `draft` instead of `query` and `reply`. All found in the Output tab of chat spans. None of them were visible in my terminal.
 
