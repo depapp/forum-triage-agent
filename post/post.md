@@ -32,7 +32,11 @@ Seven versions later it works. This post is the story of those seven versions, t
 
 ## Demo
 
-One full run of the final version, then the draft it wrote:
+The whole story in 72 seconds, from the first run to the Sentry alert:
+
+{% embed https://youtu.be/9yUCFlfl5Ys %}
+
+And one full run of the final version, then the draft it wrote:
 
 ![Terminal recording of the agent calling four tools and saving a draft](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/demo.gif)
 
