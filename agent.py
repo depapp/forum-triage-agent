@@ -66,6 +66,15 @@ def fit(payload) -> str:
     return out if len(out) <= TOOL_RESULT_BUDGET else out[:TOOL_RESULT_BUDGET] + "...[cut]"
 
 
+def only_when(ready):
+    """Offer a tool to the model only once the run has reached its step."""
+
+    async def prepare(ctx: RunContext[RunState], tool_def):
+        return tool_def if ready(ctx.deps) else None
+
+    return prepare
+
+
 def build_agent(model_name: str) -> Agent[RunState, str]:
     model = OpenAIChatModel(
         model_name,
@@ -85,7 +94,7 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
         ),
     )
 
-    @agent.tool
+    @agent.tool(prepare=only_when(lambda s: not s.listed))
     async def list_latest_topics(ctx: RunContext[RunState]) -> str:
         """List recent forum questions that nobody has replied to yet."""
         async with httpx.AsyncClient(headers=HEADERS, timeout=30) as c:
@@ -99,7 +108,7 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
         ctx.deps.listed = {row["topic_id"] for row in rows}
         return fit(rows)
 
-    @agent.tool
+    @agent.tool(prepare=only_when(lambda s: s.listed and not s.read))
     async def get_topic(ctx: RunContext[RunState], topic_id: int) -> str:
         """Read the question text of a topic returned by list_latest_topics."""
         if topic_id not in ctx.deps.listed:
@@ -120,7 +129,7 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
             }
         )
 
-    @agent.tool
+    @agent.tool(prepare=only_when(lambda s: s.read and not s.saved))
     async def search_forum(
         ctx: RunContext[RunState],
         query: str | None = None,
@@ -144,7 +153,7 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
         ctx.deps.searched = True
         return fit(hits or [{"note": "no solved topics matched, try fewer keywords"}])
 
-    @agent.tool
+    @agent.tool(prepare=only_when(lambda s: s.searched and not s.saved))
     def save_draft(
         ctx: RunContext[RunState],
         reply: str | None = None,
@@ -193,7 +202,7 @@ async def main() -> None:
         dsn=os.getenv("SENTRY_DSN"),
         traces_sample_rate=1.0,
         environment=os.getenv("SENTRY_ENVIRONMENT", "dev"),
-        release=os.getenv("AGENT_VERSION", "v4"),
+        release=os.getenv("AGENT_VERSION", "v5"),
         data_collection={"gen_ai": {"inputs": True, "outputs": True}},
         integrations=[PydanticAIIntegration()],
     )
