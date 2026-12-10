@@ -29,14 +29,31 @@ HEADERS = {"User-Agent": "forum-triage-agent (read-only)"}
 TOOL_RESULT_BUDGET = 1800  # characters, roughly 450 tokens
 
 SYSTEM_PROMPT = (
-    "You triage the Katalon community forum. Work in strict order, one tool call per turn:\n"
+    "You triage the Katalon community forum on your own, nobody will answer questions. "
+    "Work in strict order, one tool call per turn:\n"
     "1) list_latest_topics\n"
     "2) get_topic for ONE topic from that list\n"
     "3) search_forum with 2 to 4 keywords from the question\n"
     "4) save_draft with a short, practical reply based only on what the tools returned\n"
-    "Then answer with one sentence naming the topic you drafted a reply for. "
     "Never describe a tool call in text. Call the tool."
 )
+
+
+def next_step(state: "RunState") -> str:
+    """What to tell a model that answered in text before the draft was saved."""
+    if not state.listed:
+        return "Next step: call list_latest_topics."
+    if not state.read:
+        return "Next step: call get_topic for ONE topic_id from the list."
+    if not state.searched:
+        return "Next step: call search_forum with 2 to 4 keywords from the question."
+    if not state.saved:
+        return (
+            "Next step: call save_draft with a 3 to 6 sentence reply to the question, "
+            "using only facts from the search results. If they do not answer it, "
+            "ask the poster for the missing details instead of guessing."
+        )
+    return "The draft is saved. Answer with one sentence naming the topic."
 
 
 class NoDraftSaved(Exception):
@@ -179,14 +196,12 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
         path = DRAFTS / f"{topic_id}.md"
         path.write_text(reply.strip() + "\n")
         ctx.deps.saved = path.name
-        return f"saved {path.name} ({len(reply)} chars)"
+        return f"saved {path.name}. Done. Reply with the topic title and stop."
 
     @agent.output_validator
     def must_have_draft(ctx: RunContext[RunState], output: str) -> str:
         if ctx.deps.saved is None:
-            raise ModelRetry(
-                "No draft is saved yet. Do not describe the next step, call the next tool."
-            )
+            raise ModelRetry(f"No draft is saved yet. {next_step(ctx.deps)}")
         return output
 
     return agent
@@ -202,7 +217,7 @@ async def main() -> None:
         dsn=os.getenv("SENTRY_DSN"),
         traces_sample_rate=1.0,
         environment=os.getenv("SENTRY_ENVIRONMENT", "dev"),
-        release=os.getenv("AGENT_VERSION", "v5"),
+        release=os.getenv("AGENT_VERSION", "v7"),
         data_collection={"gen_ai": {"inputs": True, "outputs": True}},
         integrations=[PydanticAIIntegration()],
     )
