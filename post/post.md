@@ -1,0 +1,182 @@
+---
+title: My agent ran for 12 minutes and did nothing. Sentry showed me why.
+published: false
+tags: devchallenge, sentrychallenge, ai, python
+---
+
+*This is a submission for the [Sentry Agent Tracing Challenge](https://dev.to/challenges/sentry-2026-12-02)*
+
+## What I Built
+
+I answer questions on the Katalon community forum in my spare time. Most of the work is not writing the answer. It is finding the question nobody has replied to yet, and then finding the old solved thread that already answers it.
+
+So I built a small agent to do that part for me:
+
+1. `list_latest_topics`: get recent questions with zero replies
+2. `get_topic`: read one of them
+3. `search_forum`: look for similar topics that already have an accepted solution
+4. `save_draft`: write a short reply to a local file
+
+It is read-only. It never posts anything. I read the draft and decide.
+
+I wanted it to run for free on my own machine, so it uses two small open-weight models through Ollama, `qwen2.5:3b` and `llama3.2:3b`, on CPU only. The harness is Pydantic AI. Both are open source.
+
+A 3B model with four tools sounds easy. It was not. Version 1 did not save a single draft, and it also did not raise a single error. Without traces I would have had no idea why.
+
+## Demo
+
+One full run of the final version, then the draft it wrote:
+
+![Terminal recording of the agent calling four tools and saving a draft]({IMG}/demo.gif)
+
+## Code
+
+{REPO}
+
+One commit per version, v1 to v7, so you can diff every fix in this post.
+
+## How I Traced My Agent with Sentry
+
+The setup is the Sentry Python SDK with the Pydantic AI integration. This is all of it:
+
+```python
+sentry_sdk.init(
+    dsn=os.getenv("SENTRY_DSN"),
+    traces_sample_rate=1.0,
+    release=os.getenv("AGENT_VERSION", "v7"),
+    data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    integrations=[PydanticAIIntegration()],
+)
+sentry_sdk.ai.set_conversation_id(f"triage-{uuid.uuid4().hex[:12]}")
+sentry_sdk.set_user({"username": "depapp"})
+```
+
+Three small choices made the debugging much easier later:
+
+- **`release` is the agent version.** Every fix got a new release (v1, v2, ...), so I could group latency and tokens by version instead of guessing which run belonged to which code.
+- **Inputs and outputs are recorded.** Every `gen_ai.chat` span shows the exact messages the model received and the exact tool call it sent back. Almost every bug below was found by reading those two tabs.
+- **A run without a draft is an error.** The agent can finish "successfully" having done nothing, so I raise my own `NoDraftSaved` exception and send it with `capture_exception`. More on that below.
+
+Each run shows up in Sentry as one `invoke_agent` span, with a `gen_ai.chat` span per model call (model name and tokens in and out) and a `gen_ai.execute_tool` span per tool call (arguments and result size).
+
+![Sentry Agents overview with agent runs and tool calls]({IMG}/11-agents-overview.png)
+
+## What the Traces Showed
+
+### 1. How the agent performs
+
+The numbers per version, all read from Sentry spans grouped by release:
+
+| version | runs | avg run time | tokens per run | drafts saved | failed runs |
+|---|---|---|---|---|---|
+| v1 | 6 | 52.8 s | 2.7K | 0 | 0 |
+| v2 | 4 | 5.8 min | 1.5K | 1 | 0 |
+| v3 | 8 | 23.7 s | 6.1K | 4 | 4 |
+| v4 | 6 | 20.7 s | 4.7K | 6 | 0 |
+| v7 | 8 | 26.9 s | 4.4K | 7 | 1 |
+
+Cost is $0 on every row. The models are local, so Sentry has no price to multiply by. On this setup the real cost is wall time on a CPU, and tokens are what drive it, so that is what I watched.
+
+Look at the v1 row again: zero drafts, zero failures. That row is the reason this post exists.
+
+### 2. What went wrong, and 3. how I fixed it
+
+**Problem 1: a 59.62 kB tool result (v1)**
+
+The first trace I opened had three AI spans. The tool span in the middle was the interesting one.
+
+![v1 trace: list_latest_topics returned 59.62 kB]({IMG}/02-v1-tool-span-59kb.png)
+
+`list_latest_topics` returned 59.62 kB. Sentry even flags it as 267% larger than average. I was returning the raw forum JSON: users, avatars, flair, badges, everything.
+
+The next chat span shows what that did. Ollama's default context is 4096 tokens, so the model received about 2K tokens of that blob and the rest was cut. The Input tab shows what it actually got: a list of user avatars.
+
+![v1 second chat span: 2.16 minutes, the tool message is forum user metadata]({IMG}/03-v1-second-chat-truncated.png)
+
+It then spent 2.16 minutes writing 866 tokens that describe JSON fields of a topic that already had 17 posts. Then it stopped. No topic read, no search, no draft.
+
+![v1 transcript: the model summarises JSON metadata]({IMG}/04-v1-transcript.png)
+
+Fix (v2): return only `topic_id` and `title` for unanswered topics, at most 8 rows. The same tool result went from 59.62 kB to 609 B.
+
+**Problem 2: one model call that took 11.84 minutes (v2)**
+
+v2 used fewer tokens and was much slower. The trace showed where the time went.
+
+![v2 trace: a chat span with 849 tokens took 11.84 minutes]({IMG}/06-v2-ten-minute-hang.png)
+
+One chat span, 772 tokens in and 77 out, 11.84 minutes. Sentry marks it 2984% slower than average. With 849 tokens the prompt could not be the reason. The time was going to Ollama itself: I was running two models on one CPU-only machine with no timeout and no output limit.
+
+Fix (v3): a 240 second request timeout and a 400 token output cap. I also added a size budget of 1800 characters for every tool result, guards that reject tools called out of order, and the `NoDraftSaved` error, because v1 and v2 had both "passed" while doing nothing.
+
+Average run time went from 5.8 minutes to 23.7 seconds.
+
+**Problem 3: broken tool calls (v3)**
+
+With `NoDraftSaved` in place, failures finally turned red. Half of the v3 runs failed, and they were all `llama3.2:3b`.
+
+![v3 trace: llama calls search_forum with "keywords" instead of "query"]({IMG}/07-v3-llama-broken-tool-call.png)
+
+The Output tab of the chat span has the answer. The model called `search_forum` with `{"keywords": "Katalon licenses team assignment"}`. My tool takes `query`. In other runs it sent `q`, and for `save_draft` it sent `message`, `text` or `draft` instead of `reply`.
+
+Notice there is no `search_forum` tool span in that trace. Validation rejected the call before my code ran, the model retried with the same wrong name three times, and the run died. Each retry resent the whole conversation, which is why v3 has the highest tokens per run in the table: 6.1K, mostly wasted.
+
+My system prompt said "search_forum with 2 to 4 keywords". The model took the word from the prompt and used it as the argument name. Fair enough.
+
+Fix (v4): the tools accept the renamed argument and use the text the model clearly meant. Every v4 run saved a draft.
+
+![v4 trace: llama passes "q" and "draft", the tools accept it, run completes in 15.27 s]({IMG}/09-v4-llama-clean-run.png)
+
+**Problem 4: drafting before reading the search results (v4)**
+
+v4 had no failed runs, but the trace list still showed one error on every `qwen2.5:3b` run.
+
+![v4 trace: qwen calls save_draft in the same turn as search_forum]({IMG}/10-v4-qwen-guard-retry.png)
+
+qwen sent `search_forum` and `save_draft` in the same turn. It wrote the reply before it had seen a single search result. My ordering guard rejected the draft, so nothing bad was saved, but every qwen run paid for one extra model call of about 8 seconds and 1.6K tokens.
+
+Fix (v5): the model is only offered the tool for the step it is on. `save_draft` does not exist for it until a search has finished.
+
+**Problem 5: "I drafted a reply" (v5), and a fix that made it worse (v6)**
+
+![v5 transcript: qwen says it drafted a reply before calling save_draft]({IMG}/15-v5-qwen-claims-done-early.png)
+
+Now qwen simply claimed it was done. Twice. My prompt ended with "then answer with one sentence naming the topic you drafted a reply for", and the model jumped straight to that sentence.
+
+My first fix (v6) was to move the plan out of the system prompt and feed one step at a time. Sentry showed the regression within minutes: llama stopped calling tools, asked "which topic would you like to tackle first?" and failed 2 of 3 runs. I reverted that part.
+
+v7 keeps the plan in the prompt, removes the closing sentence, and makes the retry message say what the next step is instead of a generic "call the next tool".
+
+Result for qwen, v4 to v7: tokens per run from 5.8K to 4.4K, and guard errors from 3 of 3 runs to 0 of 4.
+
+![v7 trace: qwen, five model calls, four tool calls, no errors]({IMG}/14-v7-qwen-clean-run.png)
+
+### What is still wrong
+
+I would rather show this than hide it.
+
+- `llama3.2:3b` is still flaky. In v7 it finished 3 of 4 runs, and one of those needed 8 model calls because it kept describing tool calls in text.
+- A clean trace is not a good answer. Reading the `save_draft` inputs in Sentry, I found replies with links to forum threads that do not exist. The search tool returns no URLs, so every link was invented. The tool now strips links before saving.
+- Some drafts are vague. That is a model size problem, and it is why a human still reads every draft.
+
+## Traces and Screenshots
+
+All of the screenshots above are from my Sentry project. Here is the trace list across versions. The v1 and v2 runs are at the bottom: minutes long, one or two tool calls, no errors reported. Above them are the v3 runs, where failures finally show up in red.
+
+![Sentry trace list showing duration, errors, LLM calls, tool calls and tokens per run]({IMG}/08-v4-traces-table.png)
+
+## Bonus
+
+**Conversations.** Every run sets a conversation ID, so each triage run is one row in the Conversations view with its tools, message count and errors.
+
+![Sentry Conversations list]({IMG}/13-conversations.png)
+
+The transcript view was the fastest way to understand a bad run. This is the worst v7 run: llama writes "get_topic 195388" as plain text, gets the state-aware hint, and then makes the real call. Three times in a row.
+
+![Conversation transcript: llama describes tool calls in text and is corrected each time]({IMG}/16-conversation-detail.png)
+
+**Broken tool calls.** `keywords`, `q`, `message`, `text` and `draft` instead of `query` and `reply`. All found in the Output tab of chat spans, none visible in my terminal.
+
+**Wasted tokens.** A 59.62 kB tool result that the model could not even fit. Retries that resent the full history for the same broken call. One extra model call on every qwen run for a draft written too early.
+
+The thing I will keep from this: my agent's worst version was the one with no errors. Until I told Sentry what "done" means for this agent, the dashboard was green and the drafts folder was empty.
