@@ -55,6 +55,12 @@ def text_of(cooked: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", cooked))).strip()
 
 
+def longest_text(args: dict) -> str | None:
+    """Small models rename arguments (q, text, message). Take the text they meant."""
+    texts = [v for v in args.values() if isinstance(v, str) and not v.isdigit()]
+    return max(texts, key=len) if texts else None
+
+
 def fit(payload) -> str:
     out = json.dumps(payload, ensure_ascii=False)
     return out if len(out) <= TOOL_RESULT_BUDGET else out[:TOOL_RESULT_BUDGET] + "...[cut]"
@@ -115,8 +121,15 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
         )
 
     @agent.tool
-    async def search_forum(ctx: RunContext[RunState], query: str) -> str:
+    async def search_forum(
+        ctx: RunContext[RunState],
+        query: str | None = None,
+        **other: str,
+    ) -> str:
         """Search the forum for similar topics that already have an accepted solution."""
+        query = query or longest_text(other)
+        if not query:
+            raise ModelRetry('Pass the keywords as {"query": "..."}.')
         if not ctx.deps.read:
             raise ModelRetry("Read the question with get_topic before searching.")
         async with httpx.AsyncClient(headers=HEADERS, timeout=30) as c:
@@ -132,8 +145,18 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
         return fit(hits or [{"note": "no solved topics matched, try fewer keywords"}])
 
     @agent.tool
-    def save_draft(ctx: RunContext[RunState], topic_id: int, reply: str) -> str:
+    def save_draft(
+        ctx: RunContext[RunState],
+        reply: str | None = None,
+        topic_id: int | None = None,
+        **other: str,
+    ) -> str:
         """Save a draft reply for the topic you read. Nothing is posted to the forum."""
+        reply = reply or longest_text(other)
+        if not reply:
+            raise ModelRetry('Pass the reply text as {"reply": "..."}.')
+        if topic_id is None and len(ctx.deps.read) == 1:
+            topic_id = next(iter(ctx.deps.read))
         if topic_id not in ctx.deps.read:
             raise ModelRetry(
                 f"You have not read topic {topic_id}. Topics read so far: "
@@ -170,7 +193,7 @@ async def main() -> None:
         dsn=os.getenv("SENTRY_DSN"),
         traces_sample_rate=1.0,
         environment=os.getenv("SENTRY_ENVIRONMENT", "dev"),
-        release=os.getenv("AGENT_VERSION", "v3"),
+        release=os.getenv("AGENT_VERSION", "v4"),
         data_collection={"gen_ai": {"inputs": True, "outputs": True}},
         integrations=[PydanticAIIntegration()],
     )
