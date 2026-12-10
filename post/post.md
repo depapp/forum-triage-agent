@@ -80,7 +80,7 @@ The scoreboard, all read from Sentry spans grouped by release:
 | v2 | 4 | 5.8 min | 1.5K | 1 | 0 |
 | v3 | 8 | 23.7 s | 6.1K | 4 | 4 |
 | v4 | 6 | 20.7 s | 4.7K | 6 | 0 |
-| v7 | 13 | 31.6 s | 4.8K | 11 | 2 |
+| v7 | 25 | 32.0 s | 4.6K | 23 | 2 |
 
 **Cost: $0 on every row.** The models are local, so Sentry has no price to multiply by. On this setup the real bill is wall time on a CPU, and tokens are what drive it, so tokens are what I watched.
 
@@ -156,17 +156,35 @@ My first fix (v6) was to move the plan out of the system prompt and feed the mod
 
 **Fix (v7):** keep the plan in the prompt, delete the closing sentence, and make the retry message say what the next step is instead of a generic "call the next tool".
 
-Result for qwen, v4 to v7: every v4 run hit the guard. In v7, 8 of 9 runs are exactly five model calls and four tool calls with no errors, and a clean run costs about 4.5K tokens instead of 5.8K.
+Result for qwen, v4 to v7: every v4 run hit the guard. In v7, 14 of 15 runs are exactly five model calls and four tool calls with no errors, and a clean run costs about 4.5K tokens instead of 5.8K.
 
 ![v7 trace: qwen, five model calls, four tool calls, no errors](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/14-v7-qwen-clean-run.png)
+
+### The performance reviews
+
+Every review needs paperwork. These are the final (v7) numbers for each intern, 25 runs in total, all read from Sentry spans.
+
+| | `qwen2.5:3b` | `llama3.2:3b` |
+|---|---|---|
+| Runs | 15 | 10 |
+| Drafts saved | 14 | 9 |
+| Runs done in the minimum 5 model calls | 14 | 6 |
+| Median run time | 26.3 s | 22.6 s |
+| Tokens per run | 4.8K | 4.5K |
+| Tokens in a clean run | about 4.4K | about 3.3K |
+| Worst run | 7 calls, 8.9K tokens, no draft | 9 calls, 9.4K tokens, draft saved |
+
+**qwen2.5:3b: meets expectations.** Follows the process almost every time. Uses more tokens than its colleague to do the same job. Its one failure was a 62 second argument with a tool about links, which was my fault. Recommended for the role.
+
+**llama3.2:3b: needs improvement.** Fastest and cheapest intern in the office when it follows the plan. In 4 of 10 runs it preferred to write about calling a tool over calling it, and had to be reminded what the next step was. Shows up, gets there in the end, keeps the retry logic employed.
 
 ### What is still wrong
 
 I would rather show this than hide it.
 
-- **`llama3.2:3b` is still flaky.** In v7 it finished 3 of 4 runs, and one of those needed 8 model calls because it kept describing tool calls in text instead of making them.
+- **`llama3.2:3b` is still flaky.** In v7 it finished 9 of 10 runs, but only 6 of them in the clean five model calls. The worst one needed 9 calls and 9.4K tokens because it kept describing tool calls in text instead of making them.
 - **A clean trace is not a good answer.** Reading the `save_draft` inputs in Sentry, I found replies with links to forum threads that do not exist. The search tool returns no URLs, so every link was invented.
-- **My first fix for that caused the ninth qwen run.** I made `save_draft` reject any reply with a link. qwen resent the same links until it ran out of retries: 7 model calls, 8.9K tokens, no draft. It is the most expensive run on the whole board. The tool now quietly strips links instead of arguing with a 3B model.
+- **My first fix for that caused qwen's only failed v7 run.** I made `save_draft` reject any reply with a link. qwen resent the same links until it ran out of retries: 7 model calls, 8.9K tokens, no draft. It is the most expensive failure on the board. The tool now quietly strips links instead of arguing with a 3B model.
 - **Some drafts are vague.** That is a model size problem, and it is why a human still reads every draft.
 
 ## Traces and Screenshots
@@ -175,13 +193,25 @@ All of the screenshots above are from my Sentry project. Here is the trace list 
 
 ![Sentry trace list showing duration, errors, LLM calls, tool calls and tokens per run](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/08-v4-traces-table.png)
 
+## Closing the loop: a dashboard and an alert
+
+Reading traces one at a time found the bugs. To keep them fixed I built two things in Sentry.
+
+**A dashboard.** Three span queries: agent runs by release and outcome, model calls and tokens by release and model, and tool calls by status. This is where the tables in this post come from, and it is how I check that a new version did not quietly get slower or hungrier.
+
+![Custom Sentry dashboard: runs, tokens and tool calls grouped by release and model](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/17-dashboard.png)
+
+**An alert.** The whole post is about a run that finishes without a draft, so that is now a rule: when an issue with exception type `NoDraftSaved` is created or comes back after being resolved, Sentry notifies me. I resolved the two old `NoDraftSaved` issues before the last 12 runs. All 12 saved a draft, so the alert has stayed quiet. That is the kind of quiet I trust, unlike the v1 kind.
+
+![Sentry alert that fires on the NoDraftSaved exception type](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/18-alert-no-draft.png)
+
 ## Bonus
 
 **Conversations.** Every run sets a conversation ID, so each triage run is one row in the Conversations view with its tools, message count and errors.
 
 ![Sentry Conversations list](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/13-conversations.png)
 
-The transcript view was the fastest way to understand a bad run. This is the worst successful v7 run: llama writes "get_topic 195388" as plain text, gets the state-aware hint, and then makes the real call. Three times in a row.
+The transcript view was the fastest way to understand a bad run. This is one of the worst successful v7 runs: llama writes "get_topic 195388" as plain text, gets the state-aware hint, and then makes the real call. Three times in a row.
 
 ![Conversation transcript: llama describes tool calls in text and is corrected each time](https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/16-conversation-detail.png)
 
