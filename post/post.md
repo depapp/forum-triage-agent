@@ -1,5 +1,5 @@
 ---
-title: My agent ran for 12 minutes, did nothing, and reported zero errors. Sentry told on it.
+title: I hired two 3B models as forum interns. Sentry was their performance review.
 published: true
 tags: devchallenge, sentrychallenge, ai, python
 cover_image: https://raw.githubusercontent.com/depapp/forum-triage-agent/main/shots/cover.png
