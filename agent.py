@@ -80,6 +80,7 @@ def longest_text(args: dict) -> str | None:
 
 def fit(payload) -> str:
     out = json.dumps(payload, ensure_ascii=False)
+    print(f"  tool result: {len(out)} chars")
     return out if len(out) <= TOOL_RESULT_BUDGET else out[:TOOL_RESULT_BUDGET] + "...[cut]"
 
 
@@ -114,6 +115,7 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
     @agent.tool(prepare=only_when(lambda s: not s.listed))
     async def list_latest_topics(ctx: RunContext[RunState]) -> str:
         """List recent forum questions that nobody has replied to yet."""
+        print("-> list_latest_topics", str("")[:90])
         async with httpx.AsyncClient(headers=HEADERS, timeout=30) as c:
             r = await c.get(f"{FORUM}/latest.json", params={"order": "created"})
             r.raise_for_status()
@@ -128,6 +130,7 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
     @agent.tool(prepare=only_when(lambda s: s.listed and not s.read))
     async def get_topic(ctx: RunContext[RunState], topic_id: int) -> str:
         """Read the question text of a topic returned by list_latest_topics."""
+        print("-> get_topic", str(topic_id)[:90])
         if topic_id not in ctx.deps.listed:
             raise ModelRetry(
                 f"{topic_id} is not in the list. Use a topic_id from list_latest_topics: "
@@ -153,6 +156,7 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
         **other: str,
     ) -> str:
         """Search the forum for similar topics that already have an accepted solution."""
+        print("-> search_forum", str(query or other)[:90])
         query = query or longest_text(other)
         if not query:
             raise ModelRetry('Pass the keywords as {"query": "..."}.')
@@ -178,6 +182,7 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
         **other: str,
     ) -> str:
         """Save a draft reply for the topic you read. Nothing is posted to the forum."""
+        print("-> save_draft", str((reply or other))[:90])
         reply = reply or longest_text(other)
         if not reply:
             raise ModelRetry('Pass the reply text as {"reply": "..."}.')
@@ -190,6 +195,9 @@ def build_agent(model_name: str) -> Agent[RunState, str]:
             )
         if not ctx.deps.searched:
             raise ModelRetry("Call search_forum before drafting.")
+        # The tools return no URLs, so any link in the reply is invented. Drop them.
+        reply = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", reply)
+        reply = re.sub(r"\(?https?://\S+", "", reply)
         if len(reply.strip()) < 80:
             raise ModelRetry("The reply is too short to help. Write 3 to 6 sentences.")
         DRAFTS.mkdir(exist_ok=True)
@@ -229,7 +237,6 @@ async def main() -> None:
     state = RunState()
     try:
         result = await agent.run(args.prompt, deps=state)
-        print(result.output)
         print(json.dumps(result.usage.__dict__, default=str))
     except Exception as exc:
         sentry_sdk.capture_exception(exc)
